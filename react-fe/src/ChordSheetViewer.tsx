@@ -84,6 +84,7 @@ interface StrumTimelineItem {
     chord?: string;
     capo?: number;
     pauseDurationMs?: number;
+    strokeDurationMs?: number;
 }
 
 export const ChordSheetViewer: React.FC = () => {
@@ -389,8 +390,15 @@ export const ChordSheetViewer: React.FC = () => {
             // Strumming line with two-way auto-alignment:
             // 1. Indents the strumming line to start right under the first chord
             // 2. Expands words/chords if strumming is wider than the lyrics
-            if (/^(s:|strum:)/i.test(trimmed)) {
-                let content = line.replace(/^(s:|strum:)/i, "");
+            const strumPrefixMatch = trimmed.match(/^(s|strum)(\d*):/i);
+            if (strumPrefixMatch) {
+                // Default to 8th notes if no number is given (e.g. "s:" = 8)
+                const subdivision = strumPrefixMatch[2] ? parseInt(strumPrefixMatch[2], 10) : 8;
+                const strokesPerBeat = subdivision / 4; // e.g. 12 / 4 = 3 strokes per beat
+                const currentStrokeDurationMs = (60 / currentTempo / strokesPerBeat) * 1000;
+
+                // Remove the prefix (s:, s12:, etc.) from the line
+                let content = line.replace(/^(s|strum)\d*:\s*/i, "");
 
                 // Find all [Chord] anchors
                 const anchorRegex = /\[([A-G][b#]?[^\]]*)\]/gi;
@@ -426,7 +434,7 @@ export const ChordSheetViewer: React.FC = () => {
                     }
                 }
 
-// 2. Two-way elastic alignment for subsequent chords
+                // 2. Two-way elastic alignment for subsequent chords
                 for (let i = 1; i < anchors.length; i++) {
                     const anchor = anchors[i];
                     if (prevChordLine && prevChordLine.text) {
@@ -468,6 +476,7 @@ export const ChordSheetViewer: React.FC = () => {
                         }
                     }
                 }
+
                 // 3. Build playback strokes with active chord mapping
                 let activeChordForStrokes =
                     anchors[0]?.chord || prevChordLine?.text?.trim().split(/\s+/)[0] || "C";
@@ -492,6 +501,7 @@ export const ChordSheetViewer: React.FC = () => {
                             tempo: currentTempo,
                             chord: activeChordForStrokes,
                             capo: currentCapo,
+                            strokeDurationMs: currentStrokeDurationMs, // 👈 Uses calculated speed!
                         });
                         strokeElements.push({ char: upper, isStroke: true, strokeId });
                     } else {
@@ -626,7 +636,7 @@ export const ChordSheetViewer: React.FC = () => {
         playGuitarStrum(currentStroke.chord, currentStroke.stroke, totalPitchShift);
 
         // Dynamic tempo duration (8th note timing: half a beat)
-        const strokeDurationMs = (60 / currentStroke.tempo / 2) * 1000;
+        const strokeDurationMs = currentStroke.strokeDurationMs || (60 / currentStroke.tempo / 2) * 1000;
 
         playbackTimeoutRef.current = window.setTimeout(() => {
             runTimelineStep(stepIdx + 1);
