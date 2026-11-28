@@ -42,6 +42,7 @@ const CHORD_TOKEN_REGEX = /\b([A-G][b#]?(?:maj|min|m|M|sus|dim|aug|add)?[0-9]*(?
 interface StrumTimelineItem {
     id: number;
     stroke: string; // "D", "U", "X", "-"
+    sourceStrokeId?: number;
     tempo: number;  // Current road-sign tempo at this stroke
     chord?: string;
     capo?: number;
@@ -256,8 +257,14 @@ export const ChordSheetViewer: React.FC = () => {
 
     const isChordLine = (line: string): boolean => {
         const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith("[") || trimmed.startsWith("s:")) return false;
-        const withoutChords = line.replace(CHORD_TOKEN_REGEX, "").trim();
+        if (!trimmed || trimmed.startsWith("[") || /^(s|strum)\d*:/i.test(trimmed)) return false;
+
+        // Strip repeat tags, parentheses, and dashes before checking for chords
+        const clean = line
+            .replace(/(?:\(|\[)?\s*x\s*\d+\s*(?:\)|\])?/gi, "")
+            .replace(/[()\-|\/]/g, " ");
+
+        const withoutChords = clean.replace(CHORD_TOKEN_REGEX, "").trim();
         return withoutChords.length === 0;
     };
 
@@ -296,9 +303,16 @@ export const ChordSheetViewer: React.FC = () => {
         let strokeCounter = 0;
         const allStrokes: StrumTimelineItem[] = [];
         const structured: any[] = [];
+        let isRecordingParenBlock = false;
+        let parenBlockStrokes: StrumTimelineItem[] = [];
 
         for (const line of lines) {
             const trimmed = line.trim();
+
+            if (trimmed.startsWith("(") && !isRecordingParenBlock) {
+                isRecordingParenBlock = true;
+                parenBlockStrokes = [];
+            }
 
             // Road Sign Tempo
             const tempoMatch = trimmed.match(/^\[?tempo:\s*(\d+)\]?$/i);
@@ -386,7 +400,9 @@ export const ChordSheetViewer: React.FC = () => {
                     const firstChordRegex = new RegExp(`\\b${firstAnchor.chord}\\b`, "i");
                     const firstMatch = prevChordLine.text.match(firstChordRegex);
 
-                    if (firstMatch && firstMatch.index !== undefined) {
+                    const isFirstChord = prevChordLine.text.trim().replace(/^\(/, "").trim().startsWith(firstAnchor.chord);
+
+                    if (isFirstChord && firstMatch && firstMatch.index !== undefined) {
                         const initialIndent = firstMatch.index - firstAnchor.targetCol;
                         if (initialIndent > 0) {
                             const pad = " ".repeat(initialIndent);
@@ -397,46 +413,50 @@ export const ChordSheetViewer: React.FC = () => {
                 }
 
                 // 2. Two-way elastic alignment for subsequent chords
-                for (let i = 1; i < anchors.length; i++) {
-                    const anchor = anchors[i];
-                    if (prevChordLine && prevChordLine.text) {
-                        const chordRegex = new RegExp(`\\b${anchor.chord}\\b`, "i");
-                        const chordMatch = prevChordLine.text.match(chordRegex);
+                const hasLyrics = prevLyricLine && prevLyricLine.text && prevLyricLine.text.trim().length > 0;
 
-                        if (chordMatch && chordMatch.index !== undefined) {
-                            const currentChordCol = chordMatch.index;
+                if (hasLyrics) {
+                    for (let i = 1; i < anchors.length; i++) {
+                        const anchor = anchors[i];
+                        if (prevChordLine && prevChordLine.text) {
+                            const chordRegex = new RegExp(`\\b${anchor.chord}\\b`, "i");
+                            const chordMatch = prevChordLine.text.match(chordRegex);
 
-                            // CASE A: Strumming is wider than words -> Expand lyrics and chord line
-                            if (anchor.targetCol > currentChordCol) {
-                                const diff = anchor.targetCol - currentChordCol;
-                                prevChordLine.text =
-                                    prevChordLine.text.slice(0, currentChordCol) +
-                                    " ".repeat(diff) +
-                                    prevChordLine.text.slice(currentChordCol);
+                            if (chordMatch && chordMatch.index !== undefined) {
+                                const currentChordCol = chordMatch.index;
 
-                                if (prevLyricLine && prevLyricLine.text) {
+                                if (anchor.targetCol > currentChordCol) {
+                                    const diff = anchor.targetCol - currentChordCol;
+                                    prevChordLine.text =
+                                        prevChordLine.text.slice(0, currentChordCol) +
+                                        " ".repeat(diff) +
+                                        prevChordLine.text.slice(currentChordCol);
+
                                     prevLyricLine.text = justifyText(prevLyricLine.text, anchor.targetCol, currentChordCol);
-                                }
-                            }
-                            // CASE B: Words/Chords are wider than strumming -> Stretch the strumming line to reach the chord!
-                            else if (currentChordCol > anchor.targetCol) {
-                                const padCount = currentChordCol - anchor.targetCol;
-                                const padSpaces = " ".repeat(padCount);
+                                } else if (currentChordCol > anchor.targetCol) {
+                                    const padCount = currentChordCol - anchor.targetCol;
+                                    const padSpaces = " ".repeat(padCount);
+                                    cleanContent =
+                                        cleanContent.slice(0, anchor.targetCol) +
+                                        padSpaces +
+                                        cleanContent.slice(anchor.targetCol);
 
-                                // Insert spaces into the strumming line right before this chord starts
-                                cleanContent =
-                                    cleanContent.slice(0, anchor.targetCol) +
-                                    padSpaces +
-                                    cleanContent.slice(anchor.targetCol);
-
-                                // Update this anchor and all subsequent anchor positions
-                                anchor.targetCol = currentChordCol;
-                                for (let j = i + 1; j < anchors.length; j++) {
-                                    anchors[j].targetCol += padCount;
+                                    anchor.targetCol = currentChordCol;
+                                    for (let j = i + 1; j < anchors.length; j++) {
+                                        anchors[j].targetCol += padCount;
+                                    }
                                 }
                             }
                         }
                     }
+                }
+
+                const closeMatch = content.match(/\)\s*(?:\(|\[)?\s*x\s*(\d+)\s*(?:\)|\])?/i);
+                let repeatMultiplier = 1;
+                if (closeMatch) {
+                    repeatMultiplier = parseInt(closeMatch[1], 10);
+                    // Remove ") (x2)" so it doesn't parse as a stroke
+                    cleanContent = cleanContent.replace(/\)\s*(?:\(|\[)?\s*x\s*\d+\s*(?:\)|\])?/i, "").trimEnd();
                 }
 
                 // 3. Build playback strokes with active chord mapping
@@ -459,6 +479,7 @@ export const ChordSheetViewer: React.FC = () => {
                         const strokeId = strokeCounter++;
                         allStrokes.push({
                             id: strokeId,
+                            sourceStrokeId: strokeId,
                             stroke: upper,
                             tempo: currentTempo,
                             chord: activeChordForStrokes,
@@ -470,9 +491,25 @@ export const ChordSheetViewer: React.FC = () => {
                         strokeElements.push({ char, isStroke: false });
                     }
                 }
+                if (closeMatch && repeatMultiplier > 1) {
+                    const strokesToRepeat = parenBlockStrokes.length > 0 ? parenBlockStrokes : allStrokes.slice(-strokeElements.length);
+                    for (let r = 1; r < repeatMultiplier; r++) {
+                        for (const s of strokesToRepeat) {
+                            allStrokes.push({
+                                ...s,
+                                id: strokeCounter++,
+                            });
+                        }
+                    }
+                    isRecordingParenBlock = false;
+                    parenBlockStrokes = [];
+                }
 
-                structured.push({ type: "strum", elements: strokeElements });
-                continue;
+                structured.push({
+                    type: "strum",
+                    elements: strokeElements,
+                    repeatBadge: closeMatch ? `) (x${repeatMultiplier})` : null
+                });
             }
 
             if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
@@ -481,7 +518,8 @@ export const ChordSheetViewer: React.FC = () => {
             }
 
             if (isChordLine(line)) {
-                structured.push({ type: "chord", text: line });
+                const cleanChordText = line.replace(/^\s*\(\s*/, "");
+                structured.push({ type: "chord", text: cleanChordText });
                 continue;
             }
 
@@ -584,7 +622,7 @@ export const ChordSheetViewer: React.FC = () => {
         }
 
         const currentStroke = timeline[stepIdx];
-        setActiveGlobalStrokeId(currentStroke.id);
+        setActiveGlobalStrokeId(currentStroke.sourceStrokeId ?? currentStroke.id);
 
         if (currentStroke.stroke === "PAUSE") {
             const waitTime = currentStroke.pauseDurationMs || 1000;
@@ -885,6 +923,11 @@ export const ChordSheetViewer: React.FC = () => {
                         </span>
                                             );
                                         })}
+                                        {item.repeatBadge && (
+                                            <span style={{ marginLeft: "8px", color: "#d63384", fontWeight: "bold", fontSize: "0.85em" }}>
+                        {item.repeatBadge}
+                      </span>
+                                        )}
                                     </div>
                                 );
                             }
