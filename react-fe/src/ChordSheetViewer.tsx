@@ -368,15 +368,21 @@ export const ChordSheetViewer: React.FC = () => {
             // 2. Expands words/chords if strumming is wider than the lyrics
             const strumPrefixMatch = trimmed.match(/^(s|strum)(\d*):/i);
             if (strumPrefixMatch) {
-                // Default to 8th notes if no number is given (e.g. "s:" = 8)
                 const subdivision = strumPrefixMatch[2] ? parseInt(strumPrefixMatch[2], 10) : 8;
-                const strokesPerBeat = subdivision / 4; // e.g. 12 / 4 = 3 strokes per beat
+                const strokesPerBeat = subdivision / 4;
                 const currentStrokeDurationMs = (60 / currentTempo / strokesPerBeat) * 1000;
 
-                // Remove the prefix (s:, s12:, etc.) from the line
-                let content = line.replace(/^(s|strum)\d*:\s*/i, "");
+                // 1. Check for closing ") (x2)"
+                const closeMatch = line.match(/\)\s*(?:\(|\[)?\s*x\s*(\d+)\s*(?:\)|\])?/i);
+                let repeatMultiplier = 1;
+                let cleanLine = line.replace(/^(s|strum)\d*:\s*/i, "");
 
-                // Find all [Chord] anchors
+                if (closeMatch) {
+                    repeatMultiplier = parseInt(closeMatch[1], 10);
+                    cleanLine = cleanLine.replace(/\)\s*(?:\(|\[)?\s*x\s*\d+\s*(?:\)|\])?/i, "").trimEnd();
+                }
+
+                // 2. Find all [Chord] anchors
                 const anchorRegex = /\[([A-G][b#]?[^\]]*)\]/gi;
                 let match;
                 const anchors: { chord: string; targetCol: number }[] = [];
@@ -384,38 +390,38 @@ export const ChordSheetViewer: React.FC = () => {
                 let cleanContent = "";
                 let lastIdx = 0;
 
-                while ((match = anchorRegex.exec(content)) !== null) {
-                    cleanContent += content.slice(lastIdx, match.index);
+                while ((match = anchorRegex.exec(cleanLine)) !== null) {
+                    cleanContent += cleanLine.slice(lastIdx, match.index);
                     anchors.push({ chord: match[1], targetCol: cleanContent.length });
                     lastIdx = match.index + match[0].length;
                 }
-                cleanContent += content.slice(lastIdx);
+                cleanContent += cleanLine.slice(lastIdx);
 
                 const prevChordLine = structured.slice().reverse().find((s) => s.type === "chord");
                 const prevLyricLine = structured.slice().reverse().find((s) => s.type === "lyric");
 
-                // 1. Initial Indent
-                if (anchors.length > 0 && prevChordLine && prevChordLine.text) {
-                    const firstAnchor = anchors[0];
-                    const firstChordRegex = new RegExp(`\\b${firstAnchor.chord}\\b`, "i");
-                    const firstMatch = prevChordLine.text.match(firstChordRegex);
-
-                    const isFirstChord = prevChordLine.text.trim().replace(/^\(/, "").trim().startsWith(firstAnchor.chord);
-
-                    if (isFirstChord && firstMatch && firstMatch.index !== undefined) {
-                        const initialIndent = firstMatch.index - firstAnchor.targetCol;
-                        if (initialIndent > 0) {
-                            const pad = " ".repeat(initialIndent);
-                            cleanContent = pad + cleanContent;
-                            anchors.forEach((a) => (a.targetCol += initialIndent));
-                        }
-                    }
-                }
-
-                // 2. Two-way elastic alignment for subsequent chords
+                // 3. ONLY auto-align if there are REAL lyrics (Never stretch instrumental chords!)
                 const hasLyrics = prevLyricLine && prevLyricLine.text && prevLyricLine.text.trim().length > 0;
 
                 if (hasLyrics) {
+                    // Initial Indent
+                    if (anchors.length > 0 && prevChordLine && prevChordLine.text) {
+                        const firstAnchor = anchors[0];
+                        const firstChordRegex = new RegExp(`\\b${firstAnchor.chord}\\b`, "i");
+                        const firstMatch = prevChordLine.text.match(firstChordRegex);
+                        const isFirstChord = prevChordLine.text.trim().startsWith(firstAnchor.chord);
+
+                        if (isFirstChord && firstMatch && firstMatch.index !== undefined) {
+                            const initialIndent = firstMatch.index - firstAnchor.targetCol;
+                            if (initialIndent > 0) {
+                                const pad = " ".repeat(initialIndent);
+                                cleanContent = pad + cleanContent;
+                                anchors.forEach((a) => (a.targetCol += initialIndent));
+                            }
+                        }
+                    }
+
+                    // Elastic stretcher
                     for (let i = 1; i < anchors.length; i++) {
                         const anchor = anchors[i];
                         if (prevChordLine && prevChordLine.text) {
@@ -451,15 +457,7 @@ export const ChordSheetViewer: React.FC = () => {
                     }
                 }
 
-                const closeMatch = content.match(/\)\s*(?:\(|\[)?\s*x\s*(\d+)\s*(?:\)|\])?/i);
-                let repeatMultiplier = 1;
-                if (closeMatch) {
-                    repeatMultiplier = parseInt(closeMatch[1], 10);
-                    // Remove ") (x2)" so it doesn't parse as a stroke
-                    cleanContent = cleanContent.replace(/\)\s*(?:\(|\[)?\s*x\s*\d+\s*(?:\)|\])?/i, "").trimEnd();
-                }
-
-                // 3. Build playback strokes with active chord mapping
+                // 4. Build playback strokes
                 let activeChordForStrokes =
                     anchors[0]?.chord || prevChordLine?.text?.trim().split(/\s+/)[0] || "C";
                 let anchorScanIdx = 0;
@@ -469,7 +467,6 @@ export const ChordSheetViewer: React.FC = () => {
                     const char = cleanContent[i];
                     const upper = char.toUpperCase();
 
-                    // Switch chord when the cursor reaches the next anchor position
                     if (anchorScanIdx < anchors.length && i >= anchors[anchorScanIdx].targetCol) {
                         activeChordForStrokes = anchors[anchorScanIdx].chord;
                         anchorScanIdx++;
@@ -477,20 +474,24 @@ export const ChordSheetViewer: React.FC = () => {
 
                     if (["D", "U", "X", "-"].includes(upper)) {
                         const strokeId = strokeCounter++;
-                        allStrokes.push({
+                        const strokeItem: StrumTimelineItem = {
                             id: strokeId,
                             sourceStrokeId: strokeId,
                             stroke: upper,
                             tempo: currentTempo,
                             chord: activeChordForStrokes,
                             capo: currentCapo,
-                            strokeDurationMs: currentStrokeDurationMs, // 👈 Uses calculated speed!
-                        });
+                            strokeDurationMs: currentStrokeDurationMs,
+                        };
+                        allStrokes.push(strokeItem);
+                        if (isRecordingParenBlock) parenBlockStrokes.push(strokeItem);
                         strokeElements.push({ char: upper, isStroke: true, strokeId });
                     } else {
                         strokeElements.push({ char, isStroke: false });
                     }
                 }
+
+                // 5. If block closed with ") (x2)", repeat the strokes in the timeline!
                 if (closeMatch && repeatMultiplier > 1) {
                     const strokesToRepeat = parenBlockStrokes.length > 0 ? parenBlockStrokes : allStrokes.slice(-strokeElements.length);
                     for (let r = 1; r < repeatMultiplier; r++) {
@@ -503,13 +504,18 @@ export const ChordSheetViewer: React.FC = () => {
                     }
                     isRecordingParenBlock = false;
                     parenBlockStrokes = [];
+
+                    // Also add "(x2)" to the chord line header on the sheet
+                    if (prevChordLine) {
+                        prevChordLine.text += `  (x${repeatMultiplier})`;
+                    }
                 }
 
                 structured.push({
                     type: "strum",
                     elements: strokeElements,
-                    repeatBadge: closeMatch ? `) (x${repeatMultiplier})` : null
                 });
+                continue; // 👈 CRUCIAL: Stops the line from falling through to lyrics!
             }
 
             if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
