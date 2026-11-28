@@ -28,11 +28,14 @@ jobs:
         with:
           node-version: 20
           cache: 'npm'
+          cache-dependency-path: react-fe/package-lock.json
 
       - name: Install dependencies
+        working-directory: react-fe
         run: npm ci
 
       - name: Build
+        working-directory: react-fe
         run: npm run build
 
       - name: Setup Pages
