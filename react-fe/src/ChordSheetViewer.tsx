@@ -1,6 +1,9 @@
-import React, { useMemo, useState, useRef, useEffect } from "react";
-import { Metronome } from "./Metronome";
+import React, {useEffect, useMemo, useRef, useState} from "react";
+import {Metronome} from "./Metronome";
 import ChordSheetJS from "chordsheetjs";
+import {ChordBox} from "./ChordBox.tsx";
+import {CHORD_DB} from "./ChordsUtils.tsx";
+
 const STRING_FREQS = [82.41, 110.0, 146.83, 196.0, 246.94, 329.63];
 const DEFAULT_CHORD_SHEET = `Capo 3rd fret
 [Tempo: 80]
@@ -23,7 +26,7 @@ s:        D - D - D - D -
 [Chorus]
 C                  G
   When you feel my heat
-s:D - D U - U D -    D - D U - U D -
+s8:D - D U - U D -    D - D U - U D -
              Am
 Look into my eyes
 s:           D - D U - U D -
@@ -35,47 +38,6 @@ It's where my demons hide
 s:                   D - D U - U D -`;
 
 const CHORD_TOKEN_REGEX = /\b([A-G][b#]?(?:maj|min|m|M|sus|dim|aug|add)?[0-9]*(?:\/[A-G][b#]?)?)\b|N\.C\./g;
-
-const CHORD_DB: Record<string, number[]> = {
-    C: [-1, 3, 2, 0, 1, 0],
-    D: [-1, -1, 0, 2, 3, 2],
-    E: [0, 2, 2, 1, 0, 0],
-    F: [1, 3, 3, 2, 1, 1],
-    G: [3, 2, 0, 0, 3, 3],
-    A: [-1, 0, 2, 2, 2, 0],
-    B: [-1, 2, 4, 4, 4, 2],
-    Cm: [-1, 3, 5, 5, 4, 3],
-    Dm: [-1, -1, 0, 2, 3, 1],
-    Em: [0, 2, 2, 0, 0, 0],
-    Fm: [1, 3, 3, 1, 1, 1],
-    Gm: [3, 5, 5, 3, 3, 3],
-    Am: [-1, 0, 2, 2, 1, 0],
-    Bm: [-1, 2, 4, 4, 3, 2],
-};
-
-const ChordBox = ({ chord }: { chord: string }) => {
-    const frets = CHORD_DB[chord] || [-1, 0, 0, 0, 0, 0];
-    return (
-        <div className="chord-box-wrapper">
-            <div className="chord-box-name">{chord}</div>
-            <svg width="55" height="70" viewBox="0 0 60 75">
-                <line x1="10" y1="18" x2="50" y2="18" stroke="#333" strokeWidth="3" />
-                {[28, 38, 48, 58].map((y, i) => (
-                    <line key={i} x1="10" y1={y} x2="50" y2={y} stroke="#bbb" strokeWidth="1" />
-                ))}
-                {[10, 18, 26, 34, 42, 50].map((x, i) => (
-                    <line key={i} x1={x} y1="18" x2={x} y2="58" stroke="#bbb" strokeWidth="1" />
-                ))}
-                {frets.map((fret, stringIdx) => {
-                    const x = 10 + stringIdx * 8;
-                    if (fret === -1) return <text key={stringIdx} x={x} y="13" fontSize="9" textAnchor="middle" fill="#888">×</text>;
-                    if (fret === 0) return <circle key={stringIdx} cx={x} cy="10" r="2.5" fill="none" stroke="#666" strokeWidth="1" />;
-                    return <circle key={stringIdx} cx={x} cy={18 + fret * 10 - 5} r="3.5" fill="#d63384" />;
-                })}
-            </svg>
-        </div>
-    );
-};
 
 interface StrumTimelineItem {
     id: number;
